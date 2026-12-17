@@ -101,88 +101,51 @@ def ICME(start, end, location='Earth', duration=1.5*u.day, ensureCME=True):
     import numpy as np
     import time
     
-    strptime = datetime.datetime.strptime
-    
     # Split into chunks to read faster
-    starts = np.arange(start, end, datetime.timedelta(days=50)).astype(datetime.datetime)
+    starts = np.arange(start, end, datetime.timedelta(days=60)).astype(datetime.datetime)
     ends = np.append(starts[1:], end)
     dfs = []
     
     for start, end in zip(starts, ends):
         # Construct URL for the request
         baseurl = "https://ccmc.gsfc.nasa.gov/DONKI-API/get/IPS"
-        start_str = "?startDate=" + start.strftime("%Y-%m-%d")
-        end_str = "&endDate=" +  end.strftime("%Y-%m-%d")
-        location_str = "&location=" + location
-        url = baseurl + start_str + end_str + location_str
         
-        # Check for a response and get the data
+        # While loop gracefully retries when given 429 Too Many Requests
         while True:
-            response = requests.get(url)
+            response = requests.get(
+                baseurl,
+                params={
+                    "startDate":    start.strftime("%Y-%m-%d"),
+                    "endDate":      end.strftime("%Y-%m-%d"),
+                    "location":     location,
+                    "catalog":      "ALL",
+                    "version":      "Latest"
+                    })
             if response.status_code != 429:
                 break
             else:
-                time.sleep(2 + int(response.headers['Retry-After']))
+                time.sleep(1 + int(response.headers['Retry-After']))
         if response.status_code != 200:
             print('cannot successfully get an http response')
-            
+        
         # read the data
-        print("Getting data from", url)
         try:
-            dfs.append(pd.read_json(url))
+            dfs.append(pd.DataFrame(response.json()))
         except:
             breakpoint()
+    
+    # Concat and get useful columns
     df = pd.concat(dfs, ignore_index=True)
-
-    # # Check for a response and get the data
-    # try:
-    #     response = requests.get(url)
-    #     if response.status_code != 200:
-    #         print('cannot successfully get an http response')
-    #     # read the data
-    #     print("Getting data from", url)
-    #     df = pd.read_json(url)
-    # except:
-    #     print('cannot successfully get an http response')
-    #     df = pd.DataFrame(columns=['catalog', 'activityID', 'location', 
-    #                                'eventTime', 'submissionTime',
-    #                                'versionId', 'link', 'instruments', 
-    #                                'linkedEvents', 'sentNotifications'])
+    df['eventTime'] = pd.to_datetime(df['eventTime'], utc=True).dt.tz_localize(None)
     
-    # # If df is length 0, create a dummy df with same columns
-    # if len(df) == 0:
-    #     df = pd.DataFrame(columns=['catalog', 'activityID', 'location', 
-    #                                'eventTime', 'submissionTime',
-    #                                'versionId', 'link', 'instruments', 
-    #                                'linkedEvents', 'sentNotifications'])
-    
-    # Get useful datetimes
-    time_fmt = "%Y-%m-%dT%H:%MZ"
-    try: 
-        df['eventTime'] = [strptime(t, time_fmt) for t in df['eventTime'].to_list()]
-    except:
-        # breakpoint()
-        pass
-    
-    for index, row in df.iterrows():
-        # Flatten the instrument names
-        row['instruments'] = [d['displayName'] for d in row['instruments']]
-        df.loc[index] = row
+    # for index, row in df.iterrows():
+    #     # Flatten the instrument names
+    #     row['instruments'] = [d['displayName'] for d in row['instruments']]
+    #     df.loc[index] = row
         
     # ICMEs must be linked to CMEs; drop IPSs that aren't
     if ensureCME:
-        delta = datetime.timedelta(days = 27)
-        cme_df = CME(start - delta, end)
-        
-        df['linkedEvents'] = ''
-        for index, row in df.iterrows():
-            matches = [row['activityID'] in l for l in cme_df['linkedEvents']]
-            
-            if np.array(matches).any() == False:
-                df = df.drop(index, axis='index')
-            else:
-                row['linkedEvents'] = cme_df.loc[matches, 'activityID'].values[0]
-                df.loc[index] = row
+        df = df.loc[~df['linkedEvents'].isnull()]
         
     # Set the duration of the event
     df['duration'] = duration.value
