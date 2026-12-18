@@ -62,7 +62,7 @@ feature_quantiles = [0.1, 0.5, 0.9]
 
 class ASWEstimator:
     def __init__(self, start, stop, 
-                 rmax=1, latmax=10):
+                 rmax=1, latmax=10, sources=[]):
         self.start = start
         self.stop = stop
         self.radmax = rmax * u.AU
@@ -70,8 +70,8 @@ class ASWEstimator:
         self.innerbound= 215 * u.solRad # 21.5 * u.solRad
         
         self.usw_minimum = 200 * u.km/u.s
-        self.SiderealCarringtonRotation = 27.28 * u.day
-        self.SynodicCarringtonRotation = 25.38 * u.day
+        self.SynodicCarringtonRotation = 27.28 * u.day
+        self.SiderealCarringtonRotation = 25.38 * u.day
         
         # These keywords can only be set AFTER object initialization
         
@@ -83,8 +83,13 @@ class ASWEstimator:
         # Required initializations
         # Other methods check that these are None (or have value) before 
         # continuing, so they must be intialized here
-        self._availableSources = None
-        self._boundarySources = None
+        if len(sources) == 0:
+            self.sources = self.supportedSources
+        else:
+            self.sources = self.identifySupportedSources(sources)
+        
+        # self._availableSources = None
+        # self._boundarySources = None
         self._ephemeris = {}
         
         # Input data initialization
@@ -167,73 +172,76 @@ class ASWEstimator:
     # Methods relating to managing data sources
     # ----------------------------------------------------------------------
     @property
-    def supported_sources(self):
+    def supportedSources(self):
         supported_sources = [
             'omni', 'stereo a', 'stereo b', 
             ]
         return supported_sources
     @property
-    def availableSources(self):
-        if self._availableSources is None:
-            availableSources = set(self.solar_wind.columns.get_level_values(0))
-            availableSources = set(availableSources) - {'mjd'}
-            self._availableSources = sorted(availableSources)
-        return self._availableSources
+    def availableSolarWindSources(self):
+        if not hasattr(self, "_availableSolarWindSources"):
+            availableSWS = set(self.solar_wind.columns.get_level_values(0))
+            availableSWS = set(availableSWS) - {'mjd', 'time'}
+            self._availableSolarWindSources = sorted(availableSWS)
+        return self._availableSolarWindSources
     
-    @availableSources.setter
-    def availableSources(self, addedSources):
-        self._availableSources.extend(addedSources)
-        self._availableSources = sorted(self._availableSources)
+    @availableSolarWindSources.setter
+    def availableSolarWindSources(self, addedSources):
+        self._availableSolarWindSources.extend(addedSources)
+        self._availableSolarWindSources = sorted(self._availableSolarWindSources)
         
-    @property
-    def boundarySources(self):
-        if self._boundarySources is None:
-            self._boundarySources = ['omni', 'stereo a', 'stereo b']
-        return self._boundarySources
+    # @property
+    # def boundarySources(self):
+    #     if self._boundarySources is None:
+    #         self._boundarySources = ['omni', 'stereo a', 'stereo b']
+    #     return self._boundarySources
     
-    @boundarySources.setter
-    def boundarySources(self, boundarySources):
-        self._boundarySources = boundarySources
+    # @boundarySources.setter
+    # def boundarySources(self, boundarySources):
+    #     self._boundarySources = boundarySources
         
-    # def _identify_source(self, source):  
-    #     source_aliases = {'omni': ['omni'],
-    #                       'parker solar probe': ['parkersolarprobe', 'psp', 'parker solar probe'],
-    #                       'stereo a': ['stereoa', 'stereo a', 'sta'],
-    #                       'stereo b': ['stereob', 'stereo b', 'stb'],
-    #                       # 'helios1': ['helios1', 'helios 1'],
-    #                       # 'helios2': ['helios2', 'helios 2'],
-    #                       'ulysses': ['ulysses', 'uy'],
-    #                       # 'maven': ['maven'],
-    #                       'voyager 1': ['voyager1', 'voyager 1'],
-    #                       'voyager 2': ['voyager2', 'voyager 2']}
+    def identifySupportedSources(self, sources):
+        source_alias_d = {
+            'omni': ['omni2'], 
+            'stereo a': ['stereo-a', 'sta'],
+            'stereo b': ['stereo-b', 'stb']
+            }
+        valid_sources = []
+        for source in sources:
+            for source_key, source_aliases in source_alias_d.items():
+                if source in [source_key, *source_aliases]:
+                    valid_sources.append(source_key)
+        return valid_sources
     
     # ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
     # Methods relating to (in-situ, unprocessed) data
     # ----------------------------------------------------------------------
-    def getSolarWind(self, sources=None):
-        
-        # Check if sources are specified; if not, use them all
-        if sources is None:
-            sources = self.supported_sources
-        else:
-            breakpoint()
-            #!!!! Add functionality to search alias dictionary
+    def getSolarWind(self, base_dir=None):
+
+        sources = self.sources
         
         # Read each source into a dictionary
         available_sources = []
         available_data_dict = {}
         for source in sources:
-            print(source)
-            print('----------------------------')
-            data_df = ASWReaders.SolarWindData(source, self.simstart, self.simstop).data
+            print('++++++++++++++++++++++++++++++++++++++++++')
+            print("Fetching data for {}".format(source))
+            print('------------------------------------------')
+            data_df = ASWReaders.ASWReaders(source, self.simstart, self.simstop, base_dir = base_dir).data
             if not data_df.isna().all().all(): 
                 available_sources.append(source)
                 available_data_dict[source] = data_df
-        try: 
-            available_data_df = pd.concat(available_data_dict, axis='columns')
-        except:
-            breakpoint()
-        available_data_df['mjd'] = Time(available_data_df.index).mjd
+        
+        # Check that times match across every df
+        times_match = all(
+            [(d['time'] == list(available_data_dict.values())[0]['time']).all()
+             for d in available_data_dict.values()])
+        assert times_match, "Time mismatch in solar wind dataframes!"
+        
+        # If they all match, concat and extract overall times
+        available_data_df = pd.concat(available_data_dict, axis='columns')
+        available_data_df['time'] = list(available_data_dict.values())[0]['time']
+        available_data_df['mjd'] = list(available_data_dict.values())[0]['mjd']
         
         self.solar_wind = available_data_df
         
@@ -264,25 +272,27 @@ class ASWEstimator:
     # ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
     # Handling transients
     # ----------------------------------------------------------------------
-    def getTransients(self, sources=None):
+    def getTransients(self):
         
         location_aliases = {'omni': 'Earth',
-                            'stereo a': 'STEREO%20A',
-                            'stereo b': 'STEREO%20B',
+                            'stereo a': 'STEREO A',
+                            'stereo b': 'STEREO B',
                             'maven': 'Mars'}
         
-        all_sources = list(location_aliases.keys())
+        # all_sources = list(location_aliases.keys())
         
-        # Parse which sources to lookup transients for
-        if sources is None:
-            # Either use the sources we have data for, or all of them
-            if len(self.availableSources) > 0:
-                sources = list(set(all_sources).intersection(set(self.availableSources)))  
-            else:
-                sources = all_sources
-        else:
-            breakpoint()
-            #!!!! Add functionality to search alias dictionary
+        # Get transients where we have solar wind data only
+        sources = self.availableSolarWindSources
+        # if sources is None:
+            
+        #     # Either use the sources we have data for, or all of them
+        #     if len(self.availableSolarWinsSources) > 0:
+        #         sources = list(set(all_sources).intersection(set(self.availableSources)))  
+        #     else:
+        #         sources = all_sources
+        # else:
+        #     breakpoint()
+        #     #!!!! Add functionality to search alias dictionary
         
         # Lookup ICMEs for each source
         availableTransientData_list = []
@@ -321,9 +331,8 @@ class ASWEstimator:
         if 'ICME' in self.solar_wind.columns.get_level_values(1):
             self.solar_wind.drop('ICME', axis=1, level=1, inplace=True)
         
-        for source in self.availableSources:
+        for source in self.availableSolarWindSources:
             
-            # Avoid importing HUXt; instead, do a similar linear interpolation
             source_icme_df = icme_df.query('affiliated_source == @source')
             source_icme_series = pd.Series(index=self.solar_wind.index, data=False)
             if len(source_icme_df) > 0:
@@ -334,43 +343,12 @@ class ASWEstimator:
                     icme_index = (self.solar_wind['mjd'] >= start_mjd) & (self.solar_wind['mjd'] < stop_mjd)
                     source_icme_series.loc[icme_index] = True
             
-            # # Format insitu data for HUXt's remove_ICMEs function
-            # insitu = self.solar_wind[source].copy()
-            # insitu.loc[:, 'mjd'] = self.solar_wind.loc[:, 'mjd']
-            
-            # # Format ICME data for HUXt's remove_ICMEs function
-            # icmes = icme_df.query('affiliated_source == @source')
-            # icmes.reset_index(inplace=True, drop=True)
-            # if 'eventTime' in icmes.columns: 
-            #     icmes = icmes.rename(columns = {'eventTime': 'Shock_time'})
-            #     icmes['ICME_end'] = [row['Shock_time'] + datetime.timedelta(days=(row['duration'])) 
-            #                          for _, row in icmes.iterrows()]
-            
-            # # Interpolate over existing data gaps (NaNs), so they aren't caught as ICMEs
-            # insitu.interpolate(method='linear', axis='columns', limit_direction='both', inplace=True)
-            
-            # # Extract the timesteps during which there is an ICME
-            # if len(icmes) > 0:
-            #     breakpoint()
-            #     insitu_noicme = Hin.remove_ICMEs(insitu, icmes, 
-            #                                      params=['U'], 
-            #                                      interpolate = False, 
-            #                                      icme_buffer = self._icme_duration_buffer, 
-            #                                      interp_buffer = self._icme_interp_buffer, 
-            #                                      fill_vals = np.nan)
-                
-            #     icme_series = insitu_noicme['U'].isna().to_numpy()
-                
-            # else:
-                # insitu_noicme = insitu
-                
-                # icme_series = [None] * len(insitu)
-                
             # Add ICME indices to background data
+            print(source)
             idx = self.solar_wind.columns.get_loc((source, self.solar_wind[source].columns[-1]))
             self.solar_wind.insert(idx+1, (source, 'ICME'), source_icme_series)
                           
-        return # insitu_noicme['U'].isna()
+        return
     
     @property
     def ephemeris(self):
@@ -417,14 +395,14 @@ class ASWEstimator:
         # Set up dictionaries to hold results
         
         # 
-        for source in self.boundarySources:
+        for source in self.availableSolarWindSources:
             
             # Get a copy of the insitu data
             insitu_df = self.solar_wind.loc[:, source].copy()
             insitu_df['mjd'] = self.solar_wind.loc[:, 'mjd']
             
             # Set all ICME rows to NaNs
-            data_columns = list(set(insitu_df.columns) - set(['ICME', 'mjd']))
+            data_columns = list(set(insitu_df.columns) - {'ICME', 'mjd', 'time'})
             insitu_df.loc[insitu_df['ICME'], data_columns] = np.nan
             
             # Send the data to the correct parser
@@ -519,30 +497,54 @@ class ASWEstimator:
         # Use df, which already has NaNs where ICMEs are present
         
         df = input_df.copy()
-        
-        # Simulate HUXt ICME removal:
-        # Define a window twice as wide as the interp buffer, then truncate the
-        # rolling window where the ICME is
-        # The last and first values surrounding the ICME are thus a window-length mean
-        # Then interpolate these, and fill back in for the original df, only where the ICME is present
+        # Take the rolling mean over a window twice as wide as the interp buffer
+        # Leaving off both endpoints such that window = 2*resolution returns unchanged values
+        # Then add mjd, ICMEs, and nans back in as appropriate
         window = datetime.timedelta(days=2*self._icme_interp_buffer.to(u.day).value)
-        test = df[target_variables].rolling(window, center=True).apply(np.nanmean)
-        test[df['ICME']] = np.nan
+        def rolling_df(df, window, statistic):
+            match statistic:
+                case 'mean':
+                    statistic_fn = np.nanmean 
+                case 'std':
+                    statistic_fn = np.nanstd 
+            r = (df
+                 .rolling(window, 
+                          on='time', 
+                          min_periods=1, 
+                          center=True,
+                          closed='neither'
+                          )
+                 .apply(statistic_fn)
+                 )
+            return r
+            
+        rolling_mean    = rolling_df(df.drop(columns=['mjd', 'ICME']),
+                                     window,
+                                     'mean')
+        rolling_std     = rolling_df(df.drop(columns=['mjd', 'ICME']),
+                                     window,
+                                     'std')
+        rolling_mean[['mjd', 'ICME']] = df[['mjd', 'ICME']]
+        rolling_std[['mjd', 'ICME']] = df[['mjd', 'ICME']]
+        rolling_mean[df.isna()] = np.nan
+        rolling_std[df.isna()] = np.nan
         
-        smooth_interp = test.interpolate('linear', limit_direction='both')
+        # Interpolate the rolling df
+        interp_mean = rolling_mean.interpolate('linear', limit_direction='both')
+        interp_std = rolling_std.interpolate('linear', limit_direction='both')
         
+        # 
         for var in target_variables:
             df.loc[:, var+'_mu'] = df.loc[:, var]
-            df.loc[df['ICME'], var+'_mu'] = smooth_interp.loc[df['ICME'], var]
+            df.loc[df['ICME'], var+'_mu'] = interp_mean.loc[df['ICME'], var]
             df.loc[:, var+'_sigma'] = 0.0
+            df.loc[df['ICME'], var+'_sigma'] = interp_std.loc[df['ICME'], var]
             
             df.drop(columns=var, inplace=True)
         
-        # Fill non-ICME gaps (in linear-interpolated data)
-        df = df.ffill().bfill()
-        
-        breakpoint()
-        
+        # # Fill non-ICME gaps (in linear-interpolated data)
+        # df = df.ffill().bfill()
+
         return df
     
     def _imputeBackgroundDistribution(self, df, carrington_period,
